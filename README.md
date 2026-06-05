@@ -217,9 +217,3 @@ sudo -u postgres psql -d zabbix -c "\dt" | head -20
 | Grafana | Grafana Labs stable |
 | PHP | 8.3 (Ubuntu 24.04) |
 | Apache | 2.4 |
-
----
-
-## Lisans
-
-Bu script kişisel ve kurumsal kullanım için serbesttir. Olduğu gibi (`as-is`) sunulmaktadır; üretim ortamına almadan önce test ortamında doğrulamanız önerilir.
