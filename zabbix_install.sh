@@ -244,7 +244,10 @@ echo -e "${BLUE}Tüm veritabanı nesnelerinin sahipliği zabbix kullanıcısına
 # Veritabanının kendisi
 sudo -u postgres psql -c "ALTER DATABASE zabbix OWNER TO zabbix;" || error_exit "Veritabanı sahipliği değiştirilemedi."
 
-# Tüm tabloların sahipliğini tek sorguda zabbix'e aktar
+# Tüm nesnelerin sahipliğini tek PL/pgSQL bloğunda zabbix'e aktar.
+# Fonksiyon döngüsünde EXCEPTION bloğu kullanılır: TimescaleDB bazı iç
+# fonksiyonlarını (ör. detach_chunk) pg_proc'a kaydeder fakat imzaları
+# bozuk/eksik olabilir. Bu fonksiyonlar atlanır, hata fırlatılmaz.
 sudo -u postgres psql -d zabbix -c "
 DO \$\$
 DECLARE
@@ -254,20 +257,34 @@ BEGIN
     FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
         EXECUTE 'ALTER TABLE public.' || quote_ident(r.tablename) || ' OWNER TO zabbix';
     END LOOP;
+
     -- Sequence'lar
     FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' LOOP
         EXECUTE 'ALTER SEQUENCE public.' || quote_ident(r.sequencename) || ' OWNER TO zabbix';
     END LOOP;
+
     -- View'lar
     FOR r IN SELECT viewname FROM pg_views WHERE schemaname = 'public' LOOP
         EXECUTE 'ALTER VIEW public.' || quote_ident(r.viewname) || ' OWNER TO zabbix';
     END LOOP;
-    -- Fonksiyonlar
-    FOR r IN SELECT p.oid::regprocedure::text AS func
-             FROM pg_proc p
-             JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'public' LOOP
-        EXECUTE 'ALTER FUNCTION ' || r.func || ' OWNER TO zabbix';
+
+    -- Fonksiyonlar: yalnızca sahibi postgres olan, public schema'daki
+    -- gerçek fonksiyonları hedefle. Bulunamayan veya imzası bozuk
+    -- olanlar EXCEPTION ile sessizce atlanır.
+    FOR r IN
+        SELECT p.oid::regprocedure::text AS func
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_roles rol ON rol.oid = p.proowner
+        WHERE n.nspname = 'public'
+          AND rol.rolname = 'postgres'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        BEGIN
+            EXECUTE 'ALTER FUNCTION ' || r.func || ' OWNER TO zabbix';
+        EXCEPTION WHEN OTHERS THEN
+            RAISE NOTICE 'Fonksiyon atlandı (uyumsuz imza): %', r.func;
+        END;
     END LOOP;
 END
 \$\$;
